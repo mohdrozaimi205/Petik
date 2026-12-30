@@ -12,7 +12,8 @@
 [hidden]{display:none!important}
 html,body{height:100%}
 body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,Roboto,"Segoe UI",sans-serif;overflow:hidden;-webkit-user-select:none;user-select:none;-webkit-tap-highlight-color:transparent}
-video{position:fixed;width:2px;height:2px;opacity:0;pointer-events:none}
+video{position:fixed;inset:0;width:100%;height:100%;object-fit:cover;opacity:0;pointer-events:none}
+.kamera video{opacity:1}.cermin video{transform:scaleX(-1)}
 canvas{position:fixed;inset:0;width:100%;height:100%;touch-action:none}
 button,select{font:600 15px/1 system-ui,Roboto,sans-serif;min-height:44px;border:0;border-radius:10px;padding:0 14px;color:var(--ink);background:#150a1cd9;cursor:pointer}
 button:focus-visible,select:focus-visible{outline:3px solid var(--dot);outline-offset:2px}
@@ -58,7 +59,7 @@ button:focus-visible,select:focus-visible{outline:3px solid var(--dot);outline-o
 
 <button id="flip">Tukar kamera</button>
 </nav>
-<section id="log" hidden aria-label="Panel penjejakan"><header><span>penjejakan langsung</span><span id="perf"></span></header><div id="cnt"></div><div id="rows"></div></section>
+<section id="log" hidden aria-label="Panel penjejakan"><header><span>penjejakan v1.2</span><span id="perf"></span></header><div id="cnt"></div><div id="rows"></div></section>
 <div id="tip" role="status" hidden></div>
 <script type="module" src="app.js"></script>
 </body></html>

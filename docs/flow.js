@@ -89,5 +89,5 @@ onmessage = ({ data }) => {
   for (let i = 0, j = 0; i < gray.length; i++, j += 4) gray[i] = (px[j] * 77 + px[j + 1] * 150 + px[j + 2] * 29) >> 8;
   addFrame(id, t, gray, w, h);
   const fix = fixed ? Math.min(t - lastFix, 200) : 0; if (fixed) { fixed = false; lastFix = t; }   // tempoh sejak pembetulan AI terakhir
-  postMessage({ t, fix, hands: cur.map(c => c.p.map(q => [q[0] / w, q[1] / h])) });
+  postMessage({ id, t, fix, hands: cur.map(c => c.p.map(q => [q[0] / w, q[1] / h])) });
 };

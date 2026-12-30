@@ -13,13 +13,15 @@
 html,body{height:100%}
 body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,Roboto,"Segoe UI",sans-serif;overflow:hidden;-webkit-user-select:none;user-select:none;-webkit-tap-highlight-color:transparent}
 video{position:fixed;inset:0;width:100%;height:100%;object-fit:cover;opacity:0;pointer-events:none}
-.kamera video{opacity:1}.cermin video{transform:scaleX(-1)}
+#bg{object-fit:cover;visibility:hidden}
+.kamera video{opacity:1}.cermin video,.cermin #bg{transform:scaleX(-1)}.serentak #bg{visibility:visible}
 canvas{position:fixed;inset:0;width:100%;height:100%;touch-action:none}
 button,select{font:600 15px/1 system-ui,Roboto,sans-serif;min-height:44px;border:0;border-radius:10px;padding:0 14px;color:var(--ink);background:#150a1cd9;cursor:pointer}
 button:focus-visible,select:focus-visible{outline:3px solid var(--dot);outline-offset:2px}
 @media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
 </style></head><body>
 <video id="cam" playsinline muted></video>
+<canvas id="bg" aria-hidden="true"></canvas>
 <canvas id="c" aria-label="Pentas tali"></canvas>
 <style>
 #intro{position:fixed;inset:auto 0 0;padding:72px max(20px,env(safe-area-inset-right)) max(24px,env(safe-area-inset-bottom)) max(20px,env(safe-area-inset-left));background:linear-gradient(#1b0a2600,var(--bg) 72px);display:flex;flex-direction:column;gap:14px}
@@ -60,7 +62,7 @@ button:focus-visible,select:focus-visible{outline:3px solid var(--dot);outline-o
 
 <button id="flip">Tukar kamera</button>
 </nav>
-<section id="log" hidden aria-label="Panel penjejakan"><header><span>penjejakan v1.3</span><span id="perf"></span></header><div id="cnt"></div><div id="rows"></div></section>
+<section id="log" hidden aria-label="Panel penjejakan"><header><span>penjejakan v1.4</span><span id="perf"></span></header><div id="cnt"></div><div id="rows"></div></section>
 <div id="tip" role="status" hidden></div>
 <script type="module" src="app.js"></script>
 </body></html>

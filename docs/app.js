@@ -333,3 +333,9 @@ function demo(now) {
 }
 requestAnimationFrame(frame);
 if (location.hostname.endsWith('github.io')) navigator.serviceWorker?.register('sw.js').catch(() => {});
+
+/* ---------- Pasang sebagai app (PWA) ---------- */
+let ask = null;
+addEventListener('beforeinstallprompt', e => { e.preventDefault(); ask = e; $('pasang').hidden = false; });
+addEventListener('appinstalled', () => { $('pasang').hidden = true; });
+$('pasang').onclick = async () => { if (!ask) return; ask.prompt(); await ask.userChoice; ask = null; $('pasang').hidden = true; };

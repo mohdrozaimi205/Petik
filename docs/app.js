@@ -1,0 +1,335 @@
+// Petik: tarik tali di udara dengan dua tangan, petik dengan telunjuk.
+const $ = id => document.getElementById(id);
+const cv = $('c'), g = cv.getContext('2d'), video = $('cam');
+const dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
+const lerp = (a, b, t) => a + (b - a) * t;
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+let W = 1, H = 1, mode = 'demo';            // demo | cam | touch
+let strings = [], hands = [], parts = [], nextId = 1;
+
+function resize() {
+  const d = Math.min(devicePixelRatio || 1, 2), w = innerWidth, h = innerHeight;
+  for (const s of strings) for (const p of [s.a, s.b]) { p.x *= w / W; p.y *= h / H; }
+  W = w; H = h; cv.width = w * d; cv.height = h * d; g.setTransform(d, 0, 0, d, 0, 0);
+}
+addEventListener('resize', resize); resize();
+
+/* ---------- Nada ---------- */
+const SCALES = { minor: [0, 2, 3, 5, 7, 8, 10], major: [0, 2, 4, 5, 7, 9, 11], penta: [0, 2, 4, 7, 9], hijaz: [0, 1, 4, 5, 7, 8, 10] };
+const NAMES = ['C', 'D♭', 'D', 'E♭', 'E', 'F', 'G♭', 'G', 'A♭', 'A', 'B♭', 'B'];
+const HUES = [312, 330, 190, 176, 160, 205, 20, 52, 262, 90, 225, 140];
+const noteName = m => NAMES[m % 12] + (Math.floor(m / 12) - 1);
+function noteFor(len, old) {                // tali pendek = nada tinggi
+  const full = W > H ? W * .6 : W * .95;
+  const want = clamp(55 + 12 * Math.log2(full / Math.max(len, 1)), 48, 91);
+  if (old && SCALES[$('scale').value].includes(old % 12) && Math.abs(want - old) < 1.15) return old;
+  let best = 55;
+  for (let m = 48; m <= 91; m++)
+    if (SCALES[$('scale').value].includes(m % 12) && Math.abs(m - want) < Math.abs(best - want)) best = m;
+  return best;
+}
+
+/* ---------- Bunyi ---------- */
+let ac, out;
+function startAudio() {
+  if (ac) { ac.resume(); return; }
+  ac = new (window.AudioContext || window.webkitAudioContext)({ latencyHint: 'interactive' });
+  const comp = ac.createDynamicsCompressor(); comp.connect(ac.destination);
+  out = ac.createGain(); out.gain.value = .55; out.connect(comp);
+  const n = ac.sampleRate * 2, ir = ac.createBuffer(2, n, ac.sampleRate);
+  for (let c = 0; c < 2; c++) { const d = ir.getChannelData(c); for (let i = 0; i < n; i++) d[i] = (Math.random() * 2 - 1) * (1 - i / n) ** 3.2; }
+  const rev = ac.createConvolver(), wet = ac.createGain();
+  rev.buffer = ir; wet.gain.value = .28; out.connect(rev); rev.connect(wet); wet.connect(comp);
+  ac.resume();
+}
+const hz = m => 440 * 2 ** ((m - 69) / 12);
+const TONES = {  // [nisbah, kuat] setiap lapisan, tempoh, terang
+  gitar: { osc: [[1, 1], [1.0015, .35]], harm: 14, dec: 1.1, bright: 9 },
+  gambus: { osc: [[1, .8], [1.006, .7], [.5, .25]], harm: 20, dec: .5, bright: 12 },
+  loceng: { osc: [[1, .8], [2.76, .35], [5.4, .14]], harm: 1, dec: 1.4, bright: 30 }
+};
+function stopVoice(v, t = .03) { if (!v) return; v.gain.gain.cancelScheduledValues(ac.currentTime); v.gain.gain.setTargetAtTime(0, ac.currentTime, t); v.osc.forEach(o => o[0].stop(ac.currentTime + t * 8)); }
+function sound(s, vel, pos) {
+  if (!ac) return;
+  stopVoice(s.voice);
+  const T = TONES[$('tone').value], t = ac.currentTime, f = hz(s.note);
+  const gain = ac.createGain(), lp = ac.createBiquadFilter();
+  gain.gain.setValueAtTime(0, t); gain.gain.linearRampToValueAtTime(.18 + .4 * vel, t + .004);
+  gain.gain.setTargetAtTime(0, t + .01, T.dec * clamp(330 / f, .5, 1.5));
+  lp.type = 'lowpass'; lp.frequency.setValueAtTime(Math.min(15000, f * T.bright * (.5 + vel)), t); lp.frequency.setTargetAtTime(f * 2.2, t, .35);
+  lp.connect(gain);
+  if (ac.createStereoPanner) { const p = ac.createStereoPanner(); p.pan.value = clamp(((s.a.x + s.b.x) / W - 1) * .7, -1, 1); gain.connect(p); p.connect(out); } else gain.connect(out);
+  const re = new Float32Array(T.harm + 1), im = new Float32Array(T.harm + 1);
+  for (let k = 1; k <= T.harm; k++) im[k] = Math.sin(Math.PI * k * clamp(pos, .12, .88)) / k ** 1.3;
+  if (T.harm === 1) im[1] = 1;
+  const wave = ac.createPeriodicWave(re, im);
+  const osc = T.osc.map(([r, a]) => {
+    const o = ac.createOscillator(), og = ac.createGain();
+    o.setPeriodicWave(wave); o.frequency.value = f * r; og.gain.value = a; o.connect(og); og.connect(lp); o.start(t); o.stop(t + 8); return [o, r];
+  });
+  s.voice = { gain, osc };
+}
+function setNote(s) {
+  const n = noteFor(dist(s.a, s.b), s.note);
+  if (n === s.note) return;
+  s.note = n;
+  if (s.voice && ac) s.voice.osc.forEach(([o, r]) => o.frequency.setTargetAtTime(hz(n) * r, ac.currentTime, .025));
+}
+document.addEventListener('visibilitychange', () => { if (ac) document.hidden ? ac.suspend() : ac.resume(); });
+
+/* ---------- Panel ---------- */
+const rows = $('rows');
+function log(l, r, color) {
+  if (mode === 'demo') return;
+  const d = document.createElement('div'), a = document.createElement('span'), b = document.createElement('span');
+  a.textContent = '> ' + l; b.textContent = '→ ' + r; a.style.color = color; d.append(a, b); rows.append(d);
+  while (rows.children.length > 10) rows.firstChild.remove();
+  [...rows.children].forEach((e, i, all) => e.style.opacity = .45 + .55 * (i + 1) / all.length);
+}
+let tipTimer;
+function tip(t, ms = 6000) { $('tip').textContent = t; $('tip').hidden = false; clearTimeout(tipTimer); tipTimer = setTimeout(() => $('tip').hidden = true, ms); }
+
+/* ---------- Tali ---------- */
+function newString(a, b) {
+  const s = { id: nextId++, a: { ...a }, b: { ...b }, ha: null, hb: null, note: 0, amp: 0, pos: .5, t0: 0, dir: 1, quiet: 0 };
+  setNote(s); strings.push(s);
+  if (strings.length > 8) { const old = strings.shift(); if (ac) stopVoice(old.voice); }
+  return s;
+}
+function dropString(s) { if (ac) stopVoice(s.voice); strings = strings.filter(x => x !== s); }
+function pluck(s, pos, speed, at, dir, now) {
+  const v = clamp(speed / (Math.max(W, H) * 3), .15, 1);
+  s.amp = clamp(dist(s.a, s.b) * .09, 6, 34) * (.5 + v * .7); s.pos = pos; s.t0 = now; s.dir = dir;
+  sound(s, v, pos);
+  for (let i = 0; i < 16 + v * 26; i++) parts.push({ x: at.x + (Math.random() - .5) * 26, y: at.y + (Math.random() - .5) * 10, vx: (Math.random() - .5) * 190, vy: (Math.random() - .6) * 190 + dir * 50, life: .4 + Math.random() * .8, t: 0 });
+  if (parts.length > 400) parts.splice(0, parts.length - 400);
+}
+function cross(p, q, s) {                   // lintasan jari p→q memotong tali?
+  const rx = q.x - p.x, ry = q.y - p.y, sx = s.b.x - s.a.x, sy = s.b.y - s.a.y, d = rx * sy - ry * sx;
+  if (Math.abs(d) < 1e-6) return null;
+  const qx = s.a.x - p.x, qy = s.a.y - p.y, t = (qx * sy - qy * sx) / d, u = (qx * ry - qy * rx) / d;
+  return t >= 0 && t <= 1 && u > .03 && u < .97 ? { u, x: p.x + rx * t, y: p.y + ry * t, dir: d > 0 ? -1 : 1 } : null;
+}
+function sweep(p, q, dt, now, cool, skip) {
+  const speed = dist(p, q) / Math.max(dt, .008);
+  if (speed < Math.min(W, H) * .3) return false;
+  let hit = false;
+  for (const s of strings) {
+    if (skip(s) || now < s.quiet || now - (cool[s.id] || -1e9) < 90) continue;
+    const c = cross(p, q, s); if (!c) continue;
+    cool[s.id] = now; hit = true; pluck(s, c.u, speed, c, c.dir, now);
+    log(`petik ${Math.round(speed)} px/s`, 'main ' + noteName(s.note), `hsl(${HUES[s.note % 12]} 90% 74%)`);
+  }
+  return hit;
+}
+
+/* ---------- Tangan ---------- */
+const palm = p => Math.max(dist(p[0], p[9]), dist(p[5], p[17]) * 1.3, 1);
+const mid = p => ({ x: (p[4].x + p[8].x) / 2, y: (p[4].y + p[8].y) / 2 });
+const holds = (s, h) => s.ha === h || s.hb === h;
+function letGo(h, now) {
+  for (const s of strings.filter(s => holds(s, h))) {
+    if (s.ha === h) s.ha = null; if (s.hb === h) s.hb = null;
+    if (s.ha || s.hb) continue;
+    const L = dist(s.a, s.b);
+    if (L < h.size * .8) { dropString(s); log('hujung bertemu', 'tali dibuang', '#ff9a8c'); continue; }
+    s.quiet = now + 220;
+    log(`lepas, ${Math.round(L)} px`, `tali ${strings.indexOf(s) + 1} ialah ${noteName(s.note)}`, '#c9d2ff');
+    if (s.fresh) { s.fresh = false; pluck(s, .5, W * .8, { x: (s.a.x + s.b.x) / 2, y: (s.a.y + s.b.y) / 2 }, 1, now); if (mode === 'cam' && strings.length === 1) tip('Sekarang petik tali itu dengan telunjuk.'); }
+  }
+}
+function updateHands(found, now) {          // found: senarai 21 titik (piksel skrin)
+  const free = [...hands], next = [];
+  for (const pts of found) {                // padankan dengan tangan bingkai sebelum
+    free.sort((a, b) => dist(a.p[9], pts[9]) - dist(b.p[9], pts[9]));
+    let h = free[0] && dist(free[0].p[9], pts[9]) < palm(pts) * 2.5 ? free.shift() : null;
+    if (!h) { h = { p: pts, pinch: false, cool: {}, t: now, seen: now, size: palm(pts) }; log('tangan baru, 21 titik', 'ikut', '#9dffb0'); }
+    const prevTip = h.p[8], dt = (now - h.t) / 1000, k = palm(pts);
+    h.p = pts.map((q, i) => { const o = h.p[i], a = clamp(.45 + dist(o, q) / (k * .22), 0, 1); return { x: lerp(o.x, q.x, a), y: lerp(o.y, q.y, a) }; });
+    h.size = k; h.t = h.seen = now; h.gap = dist(h.p[4], h.p[8]) / k;
+    const was = h.pinch; h.pinch = h.pinch ? h.gap < .42 : h.gap < .26;
+    if (h.pinch && !was) {
+      h.t0 = now;
+      log(`jari bertemu, jarak ${h.gap.toFixed(2)}`, 'cubit', '#8fe9ff');
+      h.m0 = mid(h.p); h.tried = false;
+    } else if (!h.pinch && was) letGo(h, now);
+    if (h.pinch && !h.tried && now - h.t0 > 110) {   // pegang hujung tali hanya jika cubitan tenang, bukan ketika memetik
+      h.tried = true; const m = mid(h.p); let best = null, bd = k * .5;
+      if (dist(m, h.m0) < k * .35) for (const s of strings) for (const e of ['a', 'b']) if (!s['h' + e] && dist(s[e], m) < bd) { bd = dist(s[e], m); best = [s, e]; }
+      if (best) { best[0]['h' + best[1]] = h; h.off = { x: best[0][best[1]].x - m.x, y: best[0][best[1]].y - m.y }; }
+    }
+    if (dt > 0 && dt < .2) sweep(prevTip, h.p[8], dt, now, h.cool, s => holds(s, h));
+    next.push(h);
+  }
+  for (const h of free) if (now - h.seen < 280) next.push(h); else letGo(h, now);
+  hands = next;
+  const idle = hands.filter(h => h.pinch && !strings.some(s => holds(s, h)));
+  if (idle.length === 2 && now - idle[0].t0 > 160 && now - idle[1].t0 > 160) {   // elak tali tak sengaja
+    const [x, y] = idle, s = newString(mid(x.p), mid(y.p));
+    s.ha = x; s.hb = y; x.off = { x: 0, y: 0 }; y.off = { x: 0, y: 0 }; s.fresh = true;
+    log('dua tangan cubit', 'tarik tali', '#ffd0f4');
+  }
+  for (const s of strings) for (const e of ['a', 'b']) {
+    const h = s['h' + e]; if (!h) continue;
+    h.off.x *= .85; h.off.y *= .85; const m = mid(h.p); s[e].x = m.x + h.off.x; s[e].y = m.y + h.off.y; setNote(s);
+  }
+}
+
+/* ---------- Main dengan sentuhan / tetikus ---------- */
+const ptr = new Map();
+cv.addEventListener('pointerdown', e => {
+  if (mode === 'demo') return;
+  startAudio(); try { cv.setPointerCapture(e.pointerId); } catch {}
+  const p = { x: e.clientX, y: e.clientY }, d = { p, from: p, t: e.timeStamp, cool: {} };
+  for (const s of strings) for (const k of ['a', 'b']) if (!s['h' + k] && dist(s[k], p) < 30) d.end = [s, k];
+  ptr.set(e.pointerId, d);
+});
+cv.addEventListener('pointermove', e => {
+  const d = ptr.get(e.pointerId); if (!d) return;
+  const q = { x: e.clientX, y: e.clientY }, now = performance.now();
+  if (d.end) { const [s, k] = d.end; s[k].x = q.x; s[k].y = q.y; setNote(s); }
+  else if (sweep(d.p, q, (e.timeStamp - d.t) / 1000, now, d.cool, () => false)) d.hit = true;
+  d.p = q; d.t = e.timeStamp;
+});
+const up = e => {
+  const d = ptr.get(e.pointerId); if (!d) return; ptr.delete(e.pointerId);
+  if (d.end) { if (dist(d.end[0].a, d.end[0].b) < 40) dropString(d.end[0]); return; }
+  if (!d.hit && e.type === 'pointerup' && dist(d.from, d.p) > 70) {
+    const s = newString(d.from, d.p), now = performance.now(); s.quiet = now + 150;
+    log(`lepas, ${Math.round(dist(s.a, s.b))} px`, `tali ${strings.length} ialah ${noteName(s.note)}`, '#c9d2ff');
+    pluck(s, .5, W * .8, { x: (s.a.x + s.b.x) / 2, y: (s.a.y + s.b.y) / 2 }, 1, now);
+  }
+};
+cv.addEventListener('pointerup', up); cv.addEventListener('pointercancel', up);
+
+/* ---------- Lukisan ---------- */
+const BONES = [[0, 1, 2, 3, 4], [0, 5, 6, 7, 8], [5, 9, 10, 11, 12], [9, 13, 14, 15, 16], [13, 17, 18, 19, 20], [0, 17]];
+function path(s, amp, ph) {
+  const dx = s.b.x - s.a.x, dy = s.b.y - s.a.y, L = Math.hypot(dx, dy) || 1, nx = -dy / L, ny = dx / L;
+  g.beginPath(); g.moveTo(s.a.x, s.a.y);
+  for (let i = 1; i <= 28; i++) {
+    const u = i / 28; let y = 0;
+    for (let k = 1; k <= 3; k++) y += Math.sin(Math.PI * k * s.pos) * Math.sin(Math.PI * k * u) * Math.cos(ph * k) / k ** 1.4;
+    g.lineTo(s.a.x + dx * u + nx * y * amp, s.a.y + dy * u + ny * y * amp);
+  }
+}
+function drawString(s, now) {
+  const t = (now - s.t0) / 1000, amp = s.amp * Math.exp(-t * 1.5) * s.dir, ph = t * 34, hue = HUES[s.note % 12], hot = Math.min(1, Math.abs(amp) / 14);
+  g.lineCap = g.lineJoin = 'round'; g.globalCompositeOperation = 'lighter';
+  if (Math.abs(amp) > .6) for (let i = 1; i <= 4; i++) { path(s, amp * (1 + i * .12), ph - i * .75); g.strokeStyle = `hsla(${hue} 80% 88% / ${.42 - i * .07})`; g.lineWidth = 1; g.stroke(); }
+  path(s, Math.abs(amp) > .3 ? amp : 0, ph);
+  for (const [w, a, l] of [[22, .07, 60], [13, .16, 62], [7, .5, 70]]) { g.strokeStyle = `hsla(${hue} 95% ${l}% / ${a * (1 + hot * .7)})`; g.lineWidth = w; g.stroke(); }
+  g.globalCompositeOperation = 'source-over'; g.strokeStyle = `hsl(${hue} 100% 96%)`; g.lineWidth = 2.6; g.stroke();
+  const L = dist(s.a, s.b) || 1, nx = -(s.b.y - s.a.y) / L * 6, ny = (s.b.x - s.a.x) / L * 6;
+  g.strokeStyle = '#fff'; g.lineWidth = 2; g.beginPath();
+  for (const p of [s.a, s.b]) { g.moveTo(p.x - nx, p.y - ny); g.lineTo(p.x + nx, p.y + ny); } g.stroke();
+  const al = s.ha || s.hb ? 1 : clamp(1.6 - t, 0, 1);
+  if (al) { g.globalAlpha = al; g.font = '700 16px ui-monospace,"Roboto Mono",Consolas,monospace'; g.textAlign = 'center'; g.lineWidth = 4; g.strokeStyle = '#0009'; g.fillStyle = '#fff'; const x = (s.a.x + s.b.x) / 2, y = (s.a.y + s.b.y) / 2 - 18; g.strokeText(noteName(s.note), x, y); g.fillText(noteName(s.note), x, y); g.globalAlpha = 1; }
+}
+function drawHand(h) {
+  const r = clamp(h.size * .045, 2.5, 6); g.lineWidth = clamp(h.size * .03, 1.8, 4); g.strokeStyle = '#ff1e14'; g.lineJoin = 'round'; g.beginPath();
+  for (const b of BONES) b.forEach((i, n) => n ? g.lineTo(h.p[i].x, h.p[i].y) : g.moveTo(h.p[i].x, h.p[i].y)); g.stroke();
+  g.fillStyle = '#7dff3c'; g.beginPath(); for (const q of h.p) { g.moveTo(q.x + r, q.y); g.arc(q.x, q.y, r, 0, 7); } g.fill();
+}
+let facing = 'user', stream = null, lastDraw = 0, fpsT = 0, fpsN = 0, ms = 0, lastInfo = 0;
+function fit() { const vw = video.videoWidth, vh = video.videoHeight, k = Math.max(W / vw, H / vh); return { w: vw * k, h: vh * k, x: (W - vw * k) / 2, y: (H - vh * k) / 2 }; }
+function backdrop() {
+  const r = g.createRadialGradient(W * .5, H * .3, 0, W * .5, H * .3, Math.max(W, H) * .75);
+  r.addColorStop(0, '#5a1f6e'); r.addColorStop(.55, '#33113f'); r.addColorStop(1, '#1b0a26'); g.fillStyle = r; g.fillRect(0, 0, W, H);
+}
+function frame(now) {
+  requestAnimationFrame(frame);
+  const dt = Math.min(.05, (now - lastDraw) / 1000); lastDraw = now;
+  if (mode === 'demo') updateHands(demo(now), now);
+  if (mode === 'cam') track(now);
+  if (mode === 'cam' && stream && video.readyState >= 2) {
+    const f = fit(); g.save(); if (facing === 'user') { g.translate(W, 0); g.scale(-1, 1); } g.drawImage(video, f.x, f.y, f.w, f.h); g.restore();
+  } else backdrop();
+  hands.forEach(drawHand); for (const s of strings) drawString(s, now);
+  for (const d of ptr.values()) if (!d.end && !d.hit && dist(d.from, d.p) > 12) { g.strokeStyle = '#fff9'; g.lineWidth = 2; g.beginPath(); g.moveTo(d.from.x, d.from.y); g.lineTo(d.p.x, d.p.y); g.stroke(); }
+  g.strokeStyle = '#fff'; g.lineWidth = 1.5;
+  parts = parts.filter(p => (p.t += dt) < p.life);
+  for (const p of parts) { p.vy += 260 * dt; p.x += p.vx * dt; p.y += p.vy * dt; g.globalAlpha = 1 - p.t / p.life; g.beginPath(); g.moveTo(p.x, p.y); g.lineTo(p.x - p.vx * .025, p.y - p.vy * .025); g.stroke(); }
+  g.globalAlpha = 1;
+  if (mode !== 'demo' && now - lastInfo > 250) {
+    lastInfo = now; $('cnt').textContent = `tangan ${hands.length}  titik ${hands.length * 21}  tali ${strings.length}`;
+    if (mode === 'cam' && now - fpsT > 1000) { $('perf').textContent = `${Math.round(fpsN * 1000 / (now - fpsT))} fps ${Math.round(ms)} ms`; fpsT = now; fpsN = 0; }
+  }
+}
+
+/* ---------- Penjejakan tangan (MediaPipe, terus dalam peranti) ---------- */
+let marker = null, api = null, model = null, delegate = 'GPU', lastV = -1, lastStamp = 0, lastTell = 0, busy = false;
+const url = p => new URL(p, document.baseURI).href;
+async function makeMarker() {
+  api ||= await import('./lib/vision_bundle.js');
+  if (!model) { const r = await fetch(url('lib/hand_landmarker.bin')); if (!r.ok) throw new Error('model ' + r.status); model = new Uint8Array(await r.arrayBuffer()); }
+  const files = { wasmLoaderPath: url('lib/vision_wasm_internal.js'), wasmBinaryPath: url('lib/vision_wasm_internal.wasm') };
+  const make = d => api.HandLandmarker.createFromOptions(files, { baseOptions: { modelAssetBuffer: model.slice(), delegate: d }, runningMode: 'VIDEO', numHands: 2, minHandDetectionConfidence: .4, minHandPresenceConfidence: .4, minTrackingConfidence: .4 });
+  try { marker = await make(delegate); } catch (e) { if (delegate === 'CPU') throw e; delegate = 'CPU'; marker = await make('CPU'); }
+}
+function track(now) {
+  if (!marker || busy || !stream || video.readyState < 2 || video.currentTime === lastV) return;
+  lastV = video.currentTime; const t0 = performance.now(); let r;
+  try { r = marker.detectForVideo(video, lastStamp = Math.max(lastStamp + 1, now)); }
+  catch (e) {
+    console.warn(e); const bad = marker; marker = null; try { bad.close(); } catch {}
+    if (delegate === 'GPU') { delegate = 'CPU'; makeMarker().catch(() => tip('Penjejakan tangan gagal pada peranti ini.')); } else tip('Penjejakan tangan gagal pada peranti ini.');
+    return;
+  }
+  ms = ms ? lerp(ms, performance.now() - t0, .1) : performance.now() - t0; fpsN++;
+  const f = fit(), m = facing === 'user';
+  updateHands(r.landmarks.map(l => l.map(q => { const x = f.x + q.x * f.w; return { x: m ? W - x : x, y: f.y + q.y * f.h }; })), now);
+  if (hands[0] && now - lastTell > 900) { lastTell = now; const h = hands[Math.floor(now / 900) % hands.length]; log(`hujung jari ${(h.p[8].x / W).toFixed(3)}, ${(h.p[8].y / H).toFixed(3)}`, 'jarak ' + (h.gap ?? 0).toFixed(2), '#a9a9b5'); }
+}
+async function openCam() {
+  stream?.getTracks().forEach(t => t.stop()); stream = null;
+  if (!navigator.mediaDevices?.getUserMedia) throw Object.assign(new Error(), { name: 'NotAllowedError' });
+  const s = await navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: facing, width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 30 } } });
+  video.srcObject = s; await video.play(); stream = s; lastV = -1;
+}
+function enter(m) {
+  mode = m; hands = []; strings = []; parts = []; $('intro').hidden = true; $('bar').hidden = $('log').hidden = false; $('flip').hidden = m !== 'cam';
+  if (m === 'touch') tip('Seret jari untuk buat tali, kemudian leret merentasi tali untuk petik.');
+}
+$('go').onclick = async () => {
+  startAudio(); $('go').disabled = true; $('go').textContent = 'Membuka kamera…'; $('msg').hidden = true;
+  try {
+    await openCam(); $('go').textContent = 'Memuatkan penjejak tangan…';
+    if (!marker) await makeMarker();
+    enter('cam'); fpsT = performance.now(); tip('Cubit ibu jari dan telunjuk pada kedua-dua tangan, kemudian tarik.', 9000);
+    try { await navigator.wakeLock?.request('screen'); } catch {}
+  } catch (e) {
+    console.warn(e); stream?.getTracks().forEach(t => t.stop()); stream = null;
+    $('msg').textContent = e.name === 'NotAllowedError' ? 'Kamera tidak dibenarkan di sini. Benarkan kamera, atau buka halaman ini dalam Chrome.' : e.name === 'NotFoundError' ? 'Tiada kamera dijumpai pada peranti ini.' : e.name === 'NotReadableError' ? 'Kamera sedang diguna app lain. Tutup app itu, kemudian cuba lagi.' : 'Penjejak tangan tidak dapat dimuatkan. Cuba lagi.';
+    $('msg').hidden = false;
+  }
+  $('go').disabled = false; $('go').textContent = 'Buka kamera';
+};
+$('touch').onclick = () => { startAudio(); enter('touch'); };
+$('clear').onclick = () => { [...strings].forEach(dropString); };
+$('scale').onchange = () => strings.forEach(s => { s.note = 0; setNote(s); });
+$('log').onclick = () => $('log').classList.toggle('min');
+$('flip').onclick = async () => {
+  busy = true; const old = facing; facing = old === 'user' ? 'environment' : 'user'; hands.forEach(h => letGo(h, performance.now())); hands = [];
+  try { await openCam(); } catch { facing = old; try { await openCam(); } catch {} tip('Kamera itu tidak dapat dibuka.'); } busy = false;
+};
+if (innerHeight < 480 || innerWidth < 500) $('log').classList.add('min');
+
+/* ---------- Tunjuk cara di skrin mula (guna enjin yang sama, tanpa bunyi) ---------- */
+const OPEN = [[0, 0], [-.3, -.2], [-.55, -.45], [-.75, -.68], [-.92, -.88], [-.28, -.95], [-.36, -1.35], [-.4, -1.6], [-.43, -1.82], [-.03, -1], [-.04, -1.45], [-.05, -1.73], [-.05, -1.97], [.2, -.93], [.25, -1.33], [.28, -1.58], [.3, -1.8], [.4, -.78], [.5, -1.08], [.55, -1.27], [.6, -1.45]];
+const PINCH = OPEN.map((p, i) => ({ 1: [-.28, -.2], 2: [-.52, -.48], 3: [-.72, -.78], 4: [-.86, -1.05], 6: [-.5, -1.3], 7: [-.74, -1.3], 8: [-.88, -1.1] })[i] || p);
+const pose = (x, y, k, flip, pin) => OPEN.map((o, i) => { const q = PINCH[i]; return { x: x + (lerp(o[0], q[0], pin) + .87) * k * flip, y: y + (lerp(o[1], q[1], pin) + 1.07) * k }; });
+const ease = t => { t = clamp(t, 0, 1); return t * t * (3 - 2 * t); };
+let demoLoop = -1;
+function demo(now) {
+  const T = 7, t = now / 1000 % T, n = Math.floor(now / 1000 / T), land = W > H && H < 560;
+  if (n !== demoLoop) { demoLoop = n; strings = []; hands = []; }
+  const cx = land ? W * .72 : W * .5, cy = H * (land ? .42 : .27), k = Math.min(W * .15, H * .15, 120), half = Math.min(land ? W * .19 : W * .22, 330);
+  const pull = lerp(k * .25, half, ease((t - .5) / 1.3)), pin = t < 2.2 ? ease((t - .1) / .3) : 1 - ease((t - 2.2) / .25), leave = ease((t - 2.4) / .5);
+  const L = [cx - pull, cy + pull * .12], R = [cx + pull, cy - pull * .16];
+  const wave = t > 3 ? Math.sin((t - 3) * 5.2) : 0;
+  const lx = lerp(L[0], cx - half * .25, leave), ly = lerp(L[1], cy + k * .15 + wave * k * .75, leave);
+  return [pose(lx, ly, k, -1, pin), pose(R[0] + leave * k * .35, R[1] + leave * k * .7, k, 1, pin)];
+}
+requestAnimationFrame(frame);
+if (location.hostname.endsWith('github.io')) navigator.serviceWorker?.register('sw.js').catch(() => {});

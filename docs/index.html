@@ -1,0 +1,62 @@
+<!DOCTYPE html>
+<html lang="ms"><head><meta charset="utf-8">
+<title>Petik – tali di udara</title>
+<meta name="claude:search" content="Petik ialah alat muzik kamera: cubit ibu jari dan telunjuk pada kedua-dua tangan, tarik tali bercahaya di udara, kemudian petik dengan jari. Titik hijau dan garis merah mengikut tangan, dengan panel penjejakan langsung. Air guitar, air strings, hand tracking instrument.">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#1b0a26">
+<link rel="manifest" href="manifest.webmanifest"><link rel="icon" href="icons/icon-192.png"><link rel="apple-touch-icon" href="icons/icon-192.png">
+<style>
+@font-face{font-family:Syne;src:url(lib/syne.woff2) format("woff2");font-weight:400 800;font-display:swap}
+:root{color-scheme:dark;--bg:#1b0a26;--ink:#fff6fb;--soft:#d9c3e2;--hot:#ff3d2e;--dot:#7dff3c}
+*{box-sizing:border-box;min-width:0}
+[hidden]{display:none!important}
+html,body{height:100%}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,Roboto,"Segoe UI",sans-serif;overflow:hidden;-webkit-user-select:none;user-select:none;-webkit-tap-highlight-color:transparent}
+video{position:fixed;width:2px;height:2px;opacity:0;pointer-events:none}
+canvas{position:fixed;inset:0;width:100%;height:100%;touch-action:none}
+button,select{font:600 15px/1 system-ui,Roboto,sans-serif;min-height:44px;border:0;border-radius:10px;padding:0 14px;color:var(--ink);background:#150a1cd9;cursor:pointer}
+button:focus-visible,select:focus-visible{outline:3px solid var(--dot);outline-offset:2px}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style></head><body>
+<video id="cam" playsinline muted></video>
+<canvas id="c" aria-label="Pentas tali"></canvas>
+<style>
+#intro{position:fixed;inset:auto 0 0;padding:72px max(20px,env(safe-area-inset-right)) max(24px,env(safe-area-inset-bottom)) max(20px,env(safe-area-inset-left));background:linear-gradient(#1b0a2600,var(--bg) 72px);display:flex;flex-direction:column;gap:14px}
+#intro h1{font:800 clamp(44px,13vw,52px)/1.05 Syne,sans-serif;margin:0}
+#intro p{margin:0;max-width:44ch;color:var(--soft)}
+#intro div{display:flex;flex-wrap:wrap;gap:10px}
+#go{background:var(--hot);color:#1b0300;font-size:17px;min-height:52px;padding:0 24px}
+#touch{background:#ffffff1f;min-height:52px}
+#msg{color:#ffd76a!important}
+@media(orientation:landscape) and (max-height:560px){#intro{inset:0 auto 0 0;width:44%;justify-content:center;padding-top:16px;background:linear-gradient(90deg,var(--bg) 80%,#1b0a2600)}}
+</style>
+<main id="intro">
+<h1>Petik</h1>
+<p>Cubit ibu jari dan telunjuk pada kedua-dua tangan, tarik sampai jadi tali, lepaskan. Kemudian petik tali itu dengan telunjuk.</p>
+<p id="msg" role="status" hidden></p>
+<div><button id="go">Buka kamera</button><button id="touch">Main di skrin sahaja</button></div>
+</main>
+<style>
+#bar{position:fixed;top:max(10px,env(safe-area-inset-top));left:max(10px,env(safe-area-inset-left));right:max(10px,env(safe-area-inset-right));display:flex;flex-wrap:wrap;gap:8px;pointer-events:none}
+#bar>*{pointer-events:auto}
+#log{position:fixed;right:0;bottom:0;width:min(400px,62vw);background:#050507e0;border:1px solid #ffffff55;font:11px/1.45 ui-monospace,"Roboto Mono",Consolas,monospace;padding-bottom:env(safe-area-inset-bottom);cursor:pointer}
+#log header{display:flex;justify-content:space-between;padding:4px 8px;border-bottom:1px solid #ffffff55}
+#perf{color:var(--dot)}
+#cnt{color:#ffe27a;padding:4px 8px 2px}
+#rows{padding:0 8px 6px;height:166px;overflow:hidden;display:flex;flex-direction:column;justify-content:flex-end}
+#rows div{display:grid;grid-template-columns:3fr 2fr;gap:8px;white-space:nowrap}
+#rows span{overflow:hidden;text-overflow:ellipsis}
+#log.min #cnt,#log.min #rows{display:none}
+#tip{position:fixed;left:50%;top:74px;transform:translateX(-50%);width:max-content;max-width:min(88vw,440px);background:var(--ink);color:#1b0a26;font-weight:600;text-align:center;padding:9px 16px;border-radius:10px;pointer-events:none}
+@media(max-height:480px){#rows{height:100px}#log{width:min(340px,40vw)}}
+</style>
+<nav id="bar" hidden>
+<button id="clear">Padam tali</button>
+<select id="scale" aria-label="Skala nada"><option value="minor">Minor</option><option value="major">Major</option><option value="penta">Pentatonik</option><option value="hijaz">Hijaz</option></select>
+<select id="tone" aria-label="Jenis bunyi"><option value="gitar">Gitar</option><option value="gambus">Gambus</option><option value="loceng">Loceng</option></select>
+<button id="flip">Tukar kamera</button>
+</nav>
+<section id="log" hidden aria-label="Panel penjejakan"><header><span>penjejakan langsung</span><span id="perf"></span></header><div id="cnt"></div><div id="rows"></div></section>
+<div id="tip" role="status" hidden></div>
+<script type="module" src="app.js"></script>
+</body></html>

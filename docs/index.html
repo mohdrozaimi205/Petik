@@ -40,8 +40,9 @@ button:focus-visible,select:focus-visible{outline:3px solid var(--dot);outline-o
 <style>
 #bar{position:fixed;top:max(10px,env(safe-area-inset-top));left:max(10px,env(safe-area-inset-left));right:max(10px,env(safe-area-inset-right));display:flex;flex-wrap:wrap;gap:8px;pointer-events:none}
 #bar>*{pointer-events:auto}
-#log{position:fixed;right:0;bottom:0;width:min(400px,62vw);background:#050507e0;border:1px solid #ffffff55;font:11px/1.45 ui-monospace,"Roboto Mono",Consolas,monospace;padding-bottom:env(safe-area-inset-bottom);cursor:pointer}
+#log{position:fixed;right:0;bottom:0;width:min(400px,80vw);background:#050507e0;border:1px solid #ffffff55;font:11px/1.45 ui-monospace,"Roboto Mono",Consolas,monospace;padding-bottom:env(safe-area-inset-bottom);cursor:pointer}
 #log header{display:flex;justify-content:space-between;padding:4px 8px;border-bottom:1px solid #ffffff55}
+#log header span{white-space:nowrap}
 #perf{color:var(--dot)}
 #cnt{color:#ffe27a;padding:4px 8px 2px}
 #rows{padding:0 8px 6px;height:166px;overflow:hidden;display:flex;flex-direction:column;justify-content:flex-end}
@@ -59,7 +60,7 @@ button:focus-visible,select:focus-visible{outline:3px solid var(--dot);outline-o
 
 <button id="flip">Tukar kamera</button>
 </nav>
-<section id="log" hidden aria-label="Panel penjejakan"><header><span>penjejakan v1.2</span><span id="perf"></span></header><div id="cnt"></div><div id="rows"></div></section>
+<section id="log" hidden aria-label="Panel penjejakan"><header><span>penjejakan v1.3</span><span id="perf"></span></header><div id="cnt"></div><div id="rows"></div></section>
 <div id="tip" role="status" hidden></div>
 <script type="module" src="app.js"></script>
 </body></html>

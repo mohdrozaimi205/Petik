@@ -271,8 +271,9 @@ function updateHands(found, now) {          // found: senarai 21 titik (piksel s
     let h = free[0] && dist(free[0].p[9], pts[9]) < palm(pts) * 2.5 ? free.shift() : null;
     if (!h) { h = { p: pts, pinch: false, cool: {}, t: now, seen: now, size: palm(pts) }; log('tangan baru, 21 titik', 'ikut', '#9dffb0'); }
     h.c0 = h.p[9]; h.v ||= { x: 0, y: 0 };
-    const prevTip = h.p[8], dt = (now - h.t) / 1000, k = palm(pts);
-    h.p = pts.map((q, i) => { const o = h.p[i], a = clamp(.6 + dist(o, q) / (k * .1), 0, 1); return { x: lerp(o.x, q.x, a), y: lerp(o.y, q.y, a) }; });
+    const prevTip = h.p[8], dt = Math.max(now - h.t, fixMs) / 1000, k = palm(pts);   // lompatan pembetulan dikira atas tempoh sebenar, bukan satu gambar
+   
+    h.p = pts.map((q, i) => { const o = h.p[i], a = clamp(.55 + dist(o, q) / (k * .08), 0, 1); return { x: lerp(o.x, q.x, a), y: lerp(o.y, q.y, a) }; });
     h.size = k; h.t = h.seen = now; h.gap = dist(h.p[4], h.p[8]) / k;
     const was = h.pinch; h.pinch = h.pinch ? h.gap < .42 : h.gap < .26;
     if (h.pinch && !was) {
@@ -288,7 +289,7 @@ function updateHands(found, now) {          // found: senarai 21 titik (piksel s
     const raw = dt > 0 && dt < .35 ? { x: (h.p[9].x - h.c0.x) / dt, y: (h.p[9].y - h.c0.y) / dt } : { x: 0, y: 0 };
     h.v = { x: lerp(h.v.x, raw.x, .6), y: lerp(h.v.y, raw.y, .6) };
     if (dt > 0 && dt < .35) {
-      const q = h.p[8], j = Math.min(lag / 1000, .06) / dt, ahead = { x: q.x + (q.x - prevTip.x) * j, y: q.y + (q.y - prevTip.y) * j };   // jangka sedikit ke depan supaya bunyi tidak lewat
+      const q = h.p[8], j = fixMs ? 0 : Math.min(lag / 1000, .06) / dt, ahead = { x: q.x + (q.x - prevTip.x) * j, y: q.y + (q.y - prevTip.y) * j };   // jangka sedikit ke depan supaya bunyi tidak lewat
       if (kind === 'drum') drumHand(prevTip, ahead, dt * (1 + j), now, h.cool);
       else if (kind === 'free' || (h !== fretHand && now - (h.off0 ?? -1e9) > 220 && (!h.pinch || fretHand))) sweep(prevTip, ahead, dt * (1 + j), now, h.cool, s => holds(s, h));
     }
@@ -374,7 +375,7 @@ function drawHand(h) {
 let lag = 0;
 function glide(h, now) {                    // kedudukan paparan: licin setiap bingkai skrin walaupun penjejak lebih perlahan
   const v = h.v, move = mode === 'cam' && v && Math.hypot(v.x, v.y) > h.size * .5, t = move ? clamp((now - h.t) / 1000, 0, .08) : 0;
-  h.d = h.p.map((q, i) => { const x = q.x + (t && v.x * t), y = q.y + (t && v.y * t), o = h.d?.[i]; return o && mode === 'cam' ? { x: lerp(o.x, x, .6), y: lerp(o.y, y, .6) } : { x, y }; });
+  h.d = h.p.map((q, i) => { const x = q.x + (t && v.x * t), y = q.y + (t && v.y * t), o = h.d?.[i]; return o && mode === 'cam' ? { x: lerp(o.x, x, .75), y: lerp(o.y, y, .75) } : { x, y }; });
 }
 let facing = 'user', stream = null, lastDraw = 0, fpsT = 0, fpsN = 0, ms = 0, lastInfo = 0;
 function fit() { const vw = video.videoWidth, vh = video.videoHeight, k = Math.max(W / vw, H / vh); return { w: vw * k, h: vh * k, x: (W - vw * k) / 2, y: (H - vh * k) / 2 }; }
@@ -402,7 +403,7 @@ function frame(now) {
   g.globalAlpha = 1;
   if (mode !== 'demo' && now - lastInfo > 250) {
     lastInfo = now; $('cnt').textContent = `tangan ${hands.length}  titik ${hands.length * 21}  tali ${strings.length}`;
-    if (mode === 'cam' && now - fpsT > 1000) { $('perf').textContent = `${delegate} ${Math.round(fpsN * 1000 / (now - fpsT))}/${Math.round(stream?.getVideoTracks()[0]?.getSettings().frameRate || 0)} fps ${Math.round(ms)} ms`; fpsT = now; fpsN = 0; }
+    if (mode === 'cam' && now - fpsT > 1000) { $('perf').textContent = `jejak ${Math.round(fpsN * 1000 / (now - fpsT))} | kamera ${Math.round(seenN * 1000 / (now - fpsT))} | ${delegate} ${Math.round(ms)} ms`; fpsT = now; fpsN = seenN = aiN = 0; }
   }
 }
 
@@ -416,29 +417,40 @@ async function makeMarker() {
   const make = d => api.HandLandmarker.createFromOptions(files, { baseOptions: { modelAssetBuffer: model.slice(), delegate: d }, runningMode: 'VIDEO', numHands: 2, minHandDetectionConfidence: .4, minHandPresenceConfidence: .4, minTrackingConfidence: .4 });
   try { marker = await make(delegate); } catch (e) { if (delegate === 'CPU') throw e; delegate = 'CPU'; marker = await make('CPU'); }
 }
-let worker = null, flight = false;
+let worker = null, flight = false, flow = null, shot = 0, seenN = 0, aiN = 0, round = 0;
 function startWorker() {
   return new Promise((ok, no) => {
     const w = new Worker(url('worker.js')), late = setTimeout(() => { w.terminate(); no(new Error('lambat')); }, 40000);
     w.onerror = e => { clearTimeout(late); w.terminate(); no(new Error(e.message || 'worker')); };
     w.onmessage = ({ data }) => {
-      if (data.ready) { clearTimeout(late); delegate = data.ready; worker = w; w.onerror = () => dropWorker(); ok(); return; }
+      if (data.ready) { clearTimeout(late); delegate = data.ready; worker = w; startFlow(); w.onerror = () => dropWorker(); ok(); return; }
       if (data.fail) { console.warn(data.fail); clearTimeout(late); if (worker) dropWorker(); else { w.terminate(); no(new Error(data.fail)); } return; }
-      flight = false; result(data.hands, data.t, data.ms); if (mode === 'cam') track(performance.now());
+      if (data.engine) { delegate = data.engine; return; }
+      flight = false; aiN++; ms = ms ? lerp(ms, data.ms, .1) : data.ms;
+      if (data.id >= round) flow?.postMessage({ hands: data.hands, id: data.id });
     };
     w.postMessage({ start: { bundle: url('lib/vision_bundle.js'), loader: url('lib/vision_wasm_internal.js'), wasm: url('lib/vision_wasm_internal.wasm'), model: url('lib/hand_landmarker.bin') } });
   });
 }
-function dropWorker() { worker?.terminate(); worker = null; flight = false; makeMarker().catch(() => tip('Penjejakan tangan gagal pada peranti ini.')); }
-async function track(now) {
-  if (busy || flight || !stream || video.readyState < 2 || video.currentTime === lastV) return;
-  lastV = video.currentTime;
+function startFlow() {                      // flow.js: ikut jari pada setiap gambar kamera
+  flow?.terminate(); flow = new Worker(url('flow.js')); flow.onerror = () => dropWorker();
+  flow.onmessage = ({ data }) => { waiting = 0; if (data.t >= roundT) { fixMs = data.fix; result(data.hands, data.t); fixMs = 0; } };
+}
+let waiting = 0, roundT = 0, fixMs = 0;
+function dropWorker() { flow?.terminate(); flow = null; worker?.terminate(); worker = null; flight = false; makeMarker().catch(() => tip('Penjejakan tangan gagal pada peranti ini.')); }
+const small = side => { const k = Math.min(1, side / Math.max(video.videoWidth, video.videoHeight)); return { resizeWidth: Math.round(video.videoWidth * k), resizeHeight: Math.round(video.videoHeight * k), resizeQuality: 'low' }; };
+function track(now) {
+  if (busy || !stream || video.readyState < 2 || video.currentTime === lastV) return;
+  lastV = video.currentTime; seenN++;
   if (worker) {
-    flight = true;
-    try {
-      const w = Math.min(640, video.videoWidth), f = await createImageBitmap(video, { resizeWidth: w, resizeHeight: Math.round(w * video.videoHeight / video.videoWidth), resizeQuality: 'low' });
-      if (worker) worker.postMessage({ frame: f, t: now }, [f]); else { f.close(); flight = false; }
-    } catch { flight = false; }
+    if (waiting > 2) return;                 // jangan beratur; gambar lama tidak berguna
+    waiting++; const id = ++shot, ask = !flight; if (ask) flight = true;
+    // kedua-dua salinan diambil serentak daripada gambar kamera yang sama
+    Promise.all([createImageBitmap(video, small(400)), ask ? createImageBitmap(video, small(640)) : null]).then(([a, b]) => {
+      if (!worker) { a.close(); b?.close(); flight = false; return; }
+      flow.postMessage({ frame: a, id, t: now }, [a]);
+      if (b) worker.postMessage({ frame: b, id, t: now }, [b]);
+    }).catch(() => { waiting = 0; if (ask) flight = false; });
     return;
   }
   if (!marker) return;
@@ -449,11 +461,12 @@ async function track(now) {
     if (delegate === 'GPU') { delegate = 'CPU'; makeMarker().catch(() => tip('Penjejakan tangan gagal pada peranti ini.')); } else tip('Penjejakan tangan gagal pada peranti ini.');
     return;
   }
-  result(r.landmarks.map(l => l.map(q => [q.x, q.y])), now, performance.now() - t0);
+  aiN++; ms = ms ? lerp(ms, performance.now() - t0, .1) : performance.now() - t0;
+  result(r.landmarks.map(l => l.map(q => [q.x, q.y])), now);
 }
-function result(list, t, took) {            // t = masa gambar diambil
+function result(list, t) {            // t = masa gambar diambil
   if (mode !== 'cam' || busy || !video.videoWidth) return;
-  ms = ms ? lerp(ms, took, .1) : took; fpsN++; lag = lerp(lag, clamp(performance.now() - t, 0, 120), .2);
+  fpsN++; lag = lerp(lag, clamp(performance.now() - t, 0, 120), .2);
   const f = fit(), m = facing === 'user';
   updateHands(list.map(l => l.map(q => { const x = f.x + q[0] * f.w; return { x: m ? W - x : x, y: f.y + q[1] * f.h }; })), t);
   if (hands[0] && t - lastTell > 900) { lastTell = t; const h = hands[Math.floor(t / 900) % hands.length]; log(`hujung jari ${(h.p[8].x / W).toFixed(3)}, ${(h.p[8].y / H).toFixed(3)}`, 'jarak ' + (h.gap ?? 0).toFixed(2), '#a9a9b5'); }
@@ -461,10 +474,13 @@ function result(list, t, took) {            // t = masa gambar diambil
 async function openCam() {
   stream?.getTracks().forEach(t => t.stop()); stream = null;
   if (!navigator.mediaDevices?.getUserMedia) throw Object.assign(new Error(), { name: 'NotAllowedError' });
-  const want = fps => navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: facing, width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: fps } });
-  let s; try { s = await want({ min: 28, ideal: 30 }); } catch (e) { if (e.name !== 'OverconstrainedError') throw e; s = await want({ ideal: 30 }); }
+  const want = (w, h, fps) => navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: { ideal: facing }, width: { ideal: w }, height: { ideal: h }, frameRate: fps } });
+  let s = null;                             // cuba 60 fps dahulu, kemudian 30
+  for (const o of [[1280, 720, { min: 50, ideal: 60 }], [640, 480, { min: 50, ideal: 60 }], [1280, 720, { min: 28, ideal: 30 }], [1280, 720, { ideal: 30 }]])
+    try { s = await want(...o); break; } catch (e) { if (e.name !== 'OverconstrainedError') throw e; }
+  if (!s) throw new Error('kamera');
   document.body.classList.toggle('cermin', facing === 'user'); document.body.classList.add('kamera');
-  video.srcObject = s; await video.play(); stream = s; lastV = -1;
+  video.srcObject = s; await video.play(); stream = s; lastV = -1; round = shot + 1; roundT = performance.now(); waiting = 0; flow?.postMessage({ reset: true });
 }
 function enter(m) {
   document.body.classList.toggle('kamera', m === 'cam'); mode = m; hands = []; strings = []; kind = 'free'; setInstrument(); parts = []; $('intro').hidden = true; $('bar').hidden = $('log').hidden = false; $('flip').hidden = m !== 'cam';

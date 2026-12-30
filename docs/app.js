@@ -9,10 +9,10 @@ let strings = [], hands = [], parts = [], nextId = 1;
 
 function resize() {
   const d = Math.min(devicePixelRatio || 1, 2), w = innerWidth, h = innerHeight;
-  for (const s of strings) for (const p of [s.a, s.b]) { p.x *= w / W; p.y *= h / H; }
+  for (const s of strings) if (!s.neck) for (const p of [s.a, s.b]) { p.x *= w / W; p.y *= h / H; }
   W = w; H = h; cv.width = w * d; cv.height = h * d; g.setTransform(d, 0, 0, d, 0, 0);
 }
-addEventListener('resize', resize); resize();
+addEventListener('resize', () => { resize(); if (kind === 'neck') layNeck(); }); resize();
 
 /* ---------- Nada ---------- */
 const SCALES = { minor: [0, 2, 3, 5, 7, 8, 10], major: [0, 2, 4, 5, 7, 9, 11], penta: [0, 2, 4, 7, 9], hijaz: [0, 1, 4, 5, 7, 8, 10] };
@@ -30,7 +30,7 @@ function noteFor(len, old) {                // tali pendek = nada tinggi
 }
 
 /* ---------- Bunyi ---------- */
-let ac, out;
+let ac, out, amp, noise;
 function startAudio() {
   if (ac) { ac.resume(); return; }
   ac = new (window.AudioContext || window.webkitAudioContext)({ latencyHint: 'interactive' });
@@ -40,25 +40,35 @@ function startAudio() {
   for (let c = 0; c < 2; c++) { const d = ir.getChannelData(c); for (let i = 0; i < n; i++) d[i] = (Math.random() * 2 - 1) * (1 - i / n) ** 3.2; }
   const rev = ac.createConvolver(), wet = ac.createGain();
   rev.buffer = ir; wet.gain.value = .28; out.connect(rev); rev.connect(wet); wet.connect(comp);
+  // Amp gitar elektrik: herotan, kabinet, kemudian gema
+  amp = ac.createGain(); amp.gain.value = 3.2;
+  const ws = ac.createWaveShaper(), hp = ac.createBiquadFilter(), cab = ac.createBiquadFilter(), lvl = ac.createGain(), dl = ac.createDelay(1), fb = ac.createGain();
+  ws.curve = Float32Array.from({ length: 1025 }, (_, i) => Math.tanh((i / 512 - 1) * 5)); ws.oversample = '2x';
+  hp.type = 'highpass'; hp.frequency.value = 110; cab.type = 'lowpass'; cab.frequency.value = 3600; lvl.gain.value = .3; dl.delayTime.value = .29; fb.gain.value = .27;
+  amp.connect(hp); hp.connect(ws); ws.connect(cab); cab.connect(lvl); lvl.connect(out); lvl.connect(dl); dl.connect(fb); fb.connect(dl); fb.connect(out);
+  noise = ac.createBuffer(1, ac.sampleRate, ac.sampleRate); const nd = noise.getChannelData(0); for (let i = 0; i < nd.length; i++) nd[i] = Math.random() * 2 - 1;
   ac.resume();
 }
 const hz = m => 440 * 2 ** ((m - 69) / 12);
 const TONES = {  // [nisbah, kuat] setiap lapisan, tempoh, terang
   gitar: { osc: [[1, 1], [1.0015, .35]], harm: 14, dec: 1.1, bright: 9 },
   gambus: { osc: [[1, .8], [1.006, .7], [.5, .25]], harm: 20, dec: .5, bright: 12 },
+  elektrik: { osc: [[1, .8], [1.004, .5]], harm: 24, dec: 2.8, bright: 14, end: 7, amp: true, root: 48 },
+  bass: { osc: [[1, 1], [2, .12]], harm: 9, dec: 1.2, bright: 9, end: 3, root: 36 },
   loceng: { osc: [[1, .8], [2.76, .35], [5.4, .14]], harm: 1, dec: 1.4, bright: 30 }
 };
+const T0 = () => TONES[$('tone').value] || TONES.gitar;
 function stopVoice(v, t = .03) { if (!v) return; v.gain.gain.cancelScheduledValues(ac.currentTime); v.gain.gain.setTargetAtTime(0, ac.currentTime, t); v.osc.forEach(o => o[0].stop(ac.currentTime + t * 8)); }
 function sound(s, vel, pos) {
   if (!ac) return;
-  stopVoice(s.voice);
-  const T = TONES[$('tone').value], t = ac.currentTime, f = hz(s.note);
+  if (T0().amp) strings.forEach(x => { stopVoice(x.voice); x.voice = null; }); else stopVoice(s.voice);   // solo: satu nada pada satu masa
+  const T = T0(), t = ac.currentTime, f = hz(s.note);
   const gain = ac.createGain(), lp = ac.createBiquadFilter();
   gain.gain.setValueAtTime(0, t); gain.gain.linearRampToValueAtTime(.18 + .4 * vel, t + .004);
   gain.gain.setTargetAtTime(0, t + .01, T.dec * clamp(330 / f, .5, 1.5));
-  lp.type = 'lowpass'; lp.frequency.setValueAtTime(Math.min(15000, f * T.bright * (.5 + vel)), t); lp.frequency.setTargetAtTime(f * 2.2, t, .35);
+  lp.type = 'lowpass'; lp.frequency.setValueAtTime(Math.min(15000, f * T.bright * (.5 + vel)), t); lp.frequency.setTargetAtTime(f * (T.end || 2.2), t, .35);
   lp.connect(gain);
-  if (ac.createStereoPanner) { const p = ac.createStereoPanner(); p.pan.value = clamp(((s.a.x + s.b.x) / W - 1) * .7, -1, 1); gain.connect(p); p.connect(out); } else gain.connect(out);
+  if (T.amp) gain.connect(amp); else if (ac.createStereoPanner) { const p = ac.createStereoPanner(); p.pan.value = clamp(((s.a.x + s.b.x) / W - 1) * .7, -1, 1); gain.connect(p); p.connect(out); } else gain.connect(out);
   const re = new Float32Array(T.harm + 1), im = new Float32Array(T.harm + 1);
   for (let k = 1; k <= T.harm; k++) im[k] = Math.sin(Math.PI * k * clamp(pos, .12, .88)) / k ** 1.3;
   if (T.harm === 1) im[1] = 1;
@@ -70,12 +80,122 @@ function sound(s, vel, pos) {
   s.voice = { gain, osc };
 }
 function setNote(s) {
-  const n = noteFor(dist(s.a, s.b), s.note);
+  const n = s.neck ? neckNote(s) : noteFor(dist(s.a, s.b), s.note);
   if (n === s.note) return;
   s.note = n;
   if (s.voice && ac) s.voice.osc.forEach(([o, r]) => o.frequency.setTargetAtTime(hz(n) * r, ac.currentTime, .025));
 }
 document.addEventListener('visibilitychange', () => { if (ac) document.hidden ? ac.suspend() : ac.resume(); });
+
+/* ---------- Leher gitar (elektrik & bass) ---------- */
+// Tangan yang mencubit memegang leher (menentukan fret); tangan satu lagi memetik.
+let kind = 'free', fret = 0, fretHand = null;   // kind: free | neck | drum
+const FRETS = 10, NECK = .62;
+function neckNote(s) {
+  const sc = SCALES[$('scale').value], d = s.idx * (sc.length > 5 ? 3 : 2) + fret;
+  return T0().root + 12 * Math.floor(d / sc.length) + sc[d % sc.length];
+}
+const fretAt = i => i / FRETS * NECK;
+function layNeck() {
+  const land = W > H, gap = clamp(H * (land ? .085 : .06), 30, 74), y0 = H * (land ? .5 : .48);
+  strings.forEach((s, i) => {
+    const y = y0 + (1.5 - i) * gap;          // tali rendah di bawah, macam tab gitar
+    s.nut = { x: W * .06, y: y - H * .03 }; s.b = { x: W * .95, y: y + H * .03 }; s.a = { x: lerp(s.nut.x, s.b.x, fretAt(fret)), y: lerp(s.nut.y, s.b.y, fretAt(fret)) };
+  });
+}
+function makeNeck() {
+  fret = 0; strings = [0, 1, 2, 3].map(idx => ({ id: nextId++, idx, neck: true, note: 0, amp: 0, pos: .5, t0: -1e9, dir: 1, quiet: 0 }));
+  layNeck(); strings.forEach(setNote);
+}
+function setFret(x, hold) {
+  const s = strings[0]; let f = 0;
+  if (hold) { const u = clamp((x - s.nut.x) / (s.b.x - s.nut.x) / NECK * FRETS, 0, FRETS); f = Math.abs(u - fret) < .65 ? fret : Math.round(u); }
+  if (f === fret) return;
+  fret = f; layNeck(); strings.forEach(setNote);
+  const on = strings.reduce((a, b) => b.t0 > a.t0 ? b : a);
+  log(f ? `pegang fret ${f}` : 'lepas leher', f ? 'nada ' + noteName(on.note) : 'tali terbuka', '#ffd0f4');
+}
+function bend(cents) { if (ac) for (const s of strings) s.voice?.osc.forEach(([o]) => o.detune.setTargetAtTime(cents, ac.currentTime, .02)); }
+function neckHands(now) {
+  if (!fretHand || !fretHand.pinch || !hands.includes(fretHand)) {
+    fretHand = hands.filter(h => h.pinch && now - h.t0 > 70 && mid(h.p).x < W * .8).sort((a, b) => mid(a.p).x - mid(b.p).x)[0] || null;
+    if (fretHand) fretHand.by = mid(fretHand.p).y; else if (![...ptr.values()].some(d => d.fret)) { setFret(0, false); bend(0); }
+  }
+  if (!fretHand) return;
+  const m = mid(fretHand.p); setFret(m.x, true);
+  fretHand.by = lerp(fretHand.by, m.y, .06);  // goyang tangan naik turun = vibrato
+  const v = (fretHand.by - m.y) / fretHand.size; bend(Math.abs(v) < .06 ? 0 : clamp(v * 260, -160, 160));
+}
+function drawNeck() {
+  const a = strings[0], z = strings[3]; if (!a?.nut) return;
+  const at = (s, u) => ({ x: lerp(s.nut.x, s.b.x, u), y: lerp(s.nut.y, s.b.y, u) });
+  for (let i = 0; i <= FRETS; i++) {
+    const p = at(a, fretAt(i)), q = at(z, fretAt(i)), on = i === fret && i > 0;
+    g.strokeStyle = on ? '#ffffff' : i ? '#ffffff59' : '#ffffffcc'; g.lineWidth = on ? 5 : i ? 2 : 6; g.beginPath(); g.moveTo(p.x, p.y + 12); g.lineTo(q.x, q.y - 12); g.stroke();
+    if (i) { g.fillStyle = on ? '#fff' : '#ffffffa6'; g.font = '600 13px system-ui,sans-serif'; g.textAlign = 'center'; g.fillText(i, (p.x + at(a, fretAt(i - 1)).x) / 2, p.y + 30); }
+  }
+  g.strokeStyle = '#ffffff80'; g.lineWidth = 2; g.beginPath(); for (const s of strings) { g.moveTo(s.nut.x, s.nut.y); g.lineTo(s.a.x, s.a.y); } g.stroke();
+}
+
+/* ---------- Drum ---------- */
+const PADS = [
+  { id: 'hat', name: 'Hi-hat', hue: 52, l: [.13, .4], p: [.18, .33] }, { id: 'crash', name: 'Crash', hue: 28, l: [.87, .36], p: [.82, .33] },
+  { id: 'tom1', name: 'Tom 1', hue: 190, l: [.36, .36], p: [.32, .5] }, { id: 'tom2', name: 'Tom 2', hue: 262, l: [.64, .36], p: [.68, .5] },
+  { id: 'snare', name: 'Snare', hue: 340, l: [.28, .72], p: [.23, .68] }, { id: 'kick', name: 'Kick', hue: 140, l: [.55, .76], p: [.6, .7] }];
+const padAt = d => { const [x, y] = W > H ? d.l : d.p; return { x: x * W, y: y * H, r: W > H ? Math.min(H * .15, W * .1) : W * .155 }; };
+function burst(t, dur, vol, type, freq, q = .7) {
+  const n = ac.createBufferSource(), f = ac.createBiquadFilter(), a = ac.createGain(); n.buffer = noise; n.loop = true; f.type = type; f.frequency.value = freq; f.Q.value = q;
+  a.gain.setValueAtTime(vol, t); a.gain.exponentialRampToValueAtTime(.001, t + dur); n.connect(f); f.connect(a); a.connect(out); n.start(t, Math.random() * .9); n.stop(t + dur);
+}
+function thump(t, f0, f1, drop, dur, vol, type = 'sine') {
+  const o = ac.createOscillator(), a = ac.createGain(); o.type = type; o.frequency.setValueAtTime(f0, t); o.frequency.exponentialRampToValueAtTime(f1, t + drop);
+  a.gain.setValueAtTime(vol, t); a.gain.exponentialRampToValueAtTime(.001, t + dur); o.connect(a); a.connect(out); o.start(t); o.stop(t + dur);
+}
+function drumSound(id, v) {
+  if (!ac) return; const t = ac.currentTime, k = .4 + .6 * v;
+  if (id === 'kick') { thump(t, 165, 48, .11, .45, 1.25 * k); burst(t, .02, .4 * k, 'lowpass', 3000); }
+  if (id === 'snare') { thump(t, 240, 170, .05, .16, .5 * k, 'triangle'); burst(t, .2, .75 * k, 'highpass', 1500); }
+  if (id === 'hat') { burst(t, .07, .5 * k, 'highpass', 7500); }
+  if (id === 'crash') { burst(t, 1.5, .45 * k, 'highpass', 5200); burst(t, .5, .3 * k, 'bandpass', 3400, 2); }
+  if (id === 'tom1') { thump(t, 230, 150, .12, .4, .95 * k); burst(t, .03, .2 * k, 'lowpass', 2500); }
+  if (id === 'tom2') { thump(t, 155, 95, .14, .5, 1.05 * k); burst(t, .03, .2 * k, 'lowpass', 2000); }
+}
+function strike(d, v, at, now) {
+  d.t = now; d.v = v; drumSound(d.id, v);
+  for (let i = 0; i < 14 + v * 20; i++) { const a = Math.random() * 6.28, q = 90 + Math.random() * 190; parts.push({ x: at.x, y: at.y, vx: Math.cos(a) * q, vy: Math.sin(a) * q - 60, life: .3 + Math.random() * .5, t: 0 }); }
+}
+function drumHand(p, q, dt, now, arm) {     // pukulan = hujung jari turun laju ke atas dram
+  const vy = (q.y - p.y) / Math.max(dt, .008), thr = H * .75;
+  if (vy < thr * .3) arm.ready = true;
+  if (vy < thr || arm.ready === false) return;
+  for (const d of PADS) {
+    const c = padAt(d), l2 = (q.x - p.x) ** 2 + (q.y - p.y) ** 2 || 1, u = clamp(((c.x - p.x) * (q.x - p.x) + (c.y - p.y) * (q.y - p.y)) / l2, 0, 1);
+    const n = { x: lerp(p.x, q.x, u), y: lerp(p.y, q.y, u) };
+    if (dist(n, c) > c.r) continue;
+    arm.ready = false; strike(d, clamp(vy / (H * 4), .15, 1), n, now); log(`pukul ${Math.round(vy)} px/s`, d.name, `hsl(${d.hue} 90% 74%)`); return;
+  }
+}
+function drawDrums(now) {
+  for (const d of PADS) {
+    const c = padAt(d), t = (now - (d.t ?? -1e9)) / 1000, e = t < 1 ? Math.exp(-t * 7) : 0;
+    g.fillStyle = `hsla(${d.hue} 90% ${45 + e * 30}% / ${.26 + e * .5})`; g.strokeStyle = `hsl(${d.hue} 95% ${70 + e * 25}%)`; g.lineWidth = 4 + e * 6;
+    g.beginPath(); g.arc(c.x, c.y, c.r * (1 - e * .05), 0, 7); g.fill(); g.stroke();
+    if (t < .45) { g.globalAlpha = 1 - t / .45; g.lineWidth = 2; g.beginPath(); g.arc(c.x, c.y, c.r * (1 + t * 1.3), 0, 7); g.stroke(); g.globalAlpha = 1; }
+    g.font = '700 16px system-ui,sans-serif'; g.textAlign = 'center'; g.lineWidth = 4; g.strokeStyle = '#000a'; g.fillStyle = '#fff'; g.strokeText(d.name, c.x, c.y + 5); g.fillText(d.name, c.x, c.y + 5);
+  }
+}
+
+/* ---------- Tukar instrumen ---------- */
+const TIPS = { neck: 'Cubit di leher gitar dengan sebelah tangan untuk pilih nada. Petik tali dengan telunjuk tangan satu lagi.', drum: 'Hayun telunjuk ke bawah pada dram untuk memukul.', free: 'Cubit ibu jari dan telunjuk pada kedua-dua tangan, kemudian tarik.' };
+const TOUCH = { neck: 'Tekan leher di sebelah kiri untuk pilih nada, leret tali di sebelah kanan untuk petik.', drum: 'Ketuk dram di skrin.', free: 'Seret jari untuk buat tali, kemudian leret merentasi tali untuk petik.' };
+function setInstrument() {
+  const v = $('tone').value, k = v === 'drum' ? 'drum' : TONES[v]?.root ? 'neck' : 'free', changed = k !== kind;
+  if (changed || k === 'neck') { [...strings].forEach(dropString); fretHand = null; kind = k; if (k === 'neck') makeNeck(); }
+  $('clear').hidden = k !== 'free'; $('scale').hidden = k === 'drum';
+  if (k !== 'free' && innerHeight < 700) $('log').classList.add('min');
+  if (changed && mode !== 'demo') tip((mode === 'touch' ? TOUCH : TIPS)[k], 8000);
+}
+$('tone').onchange = setInstrument;
 
 /* ---------- Panel ---------- */
 const rows = $('rows');
@@ -128,6 +248,7 @@ const palm = p => Math.max(dist(p[0], p[9]), dist(p[5], p[17]) * 1.3, 1);
 const mid = p => ({ x: (p[4].x + p[8].x) / 2, y: (p[4].y + p[8].y) / 2 });
 const holds = (s, h) => s.ha === h || s.hb === h;
 function letGo(h, now) {
+  if (kind !== 'free') { h.off0 = now; return; }
   for (const s of strings.filter(s => holds(s, h))) {
     if (s.ha === h) s.ha = null; if (s.hb === h) s.hb = null;
     if (s.ha || s.hb) continue;
@@ -153,16 +274,21 @@ function updateHands(found, now) {          // found: senarai 21 titik (piksel s
       log(`jari bertemu, jarak ${h.gap.toFixed(2)}`, 'cubit', '#8fe9ff');
       h.m0 = mid(h.p); h.tried = false;
     } else if (!h.pinch && was) letGo(h, now);
-    if (h.pinch && !h.tried && now - h.t0 > 110) {   // pegang hujung tali hanya jika cubitan tenang, bukan ketika memetik
+    if (kind === 'free' && h.pinch && !h.tried && now - h.t0 > 110) {   // pegang hujung tali hanya jika cubitan tenang, bukan ketika memetik
       h.tried = true; const m = mid(h.p); let best = null, bd = k * .5;
       if (dist(m, h.m0) < k * .35) for (const s of strings) for (const e of ['a', 'b']) if (!s['h' + e] && dist(s[e], m) < bd) { bd = dist(s[e], m); best = [s, e]; }
       if (best) { best[0]['h' + best[1]] = h; h.off = { x: best[0][best[1]].x - m.x, y: best[0][best[1]].y - m.y }; }
     }
-    if (dt > 0 && dt < .2) sweep(prevTip, h.p[8], dt, now, h.cool, s => holds(s, h));
+    if (dt > 0 && dt < .2) {
+      if (kind === 'drum') drumHand(prevTip, h.p[8], dt, now, h.cool);
+      else if (kind === 'free' || (h !== fretHand && now - (h.off0 ?? -1e9) > 220 && (!h.pinch || fretHand))) sweep(prevTip, h.p[8], dt, now, h.cool, s => holds(s, h));
+    }
     next.push(h);
   }
   for (const h of free) if (now - h.seen < 280) next.push(h); else letGo(h, now);
   hands = next;
+  if (kind === 'neck') neckHands(now);
+  if (kind !== 'free') return;
   const idle = hands.filter(h => h.pinch && !strings.some(s => holds(s, h)));
   if (idle.length === 2 && now - idle[0].t0 > 160 && now - idle[1].t0 > 160) {   // elak tali tak sengaja
     const [x, y] = idle, s = newString(mid(x.p), mid(y.p));
@@ -181,18 +307,23 @@ cv.addEventListener('pointerdown', e => {
   if (mode === 'demo') return;
   startAudio(); try { cv.setPointerCapture(e.pointerId); } catch {}
   const p = { x: e.clientX, y: e.clientY }, d = { p, from: p, t: e.timeStamp, cool: {} };
-  for (const s of strings) for (const k of ['a', 'b']) if (!s['h' + k] && dist(s[k], p) < 30) d.end = [s, k];
   ptr.set(e.pointerId, d);
+  if (kind === 'drum') { for (const x of PADS) { const c = padAt(x); if (dist(c, p) < c.r) { strike(x, .7, p, performance.now()); log('ketuk skrin', x.name, `hsl(${x.hue} 90% 74%)`); break; } } return; }
+  if (kind === 'neck') { if (p.x < W * .5) { d.fret = true; setFret(p.x, true); } return; }
+  for (const s of strings) for (const k of ['a', 'b']) if (!s['h' + k] && dist(s[k], p) < 30) d.end = [s, k];
 });
 cv.addEventListener('pointermove', e => {
   const d = ptr.get(e.pointerId); if (!d) return;
   const q = { x: e.clientX, y: e.clientY }, now = performance.now();
+  if (kind === 'drum') return;
+  if (d.fret) { setFret(q.x, true); return; }
   if (d.end) { const [s, k] = d.end; s[k].x = q.x; s[k].y = q.y; setNote(s); }
   else if (sweep(d.p, q, (e.timeStamp - d.t) / 1000, now, d.cool, () => false)) d.hit = true;
   d.p = q; d.t = e.timeStamp;
 });
 const up = e => {
   const d = ptr.get(e.pointerId); if (!d) return; ptr.delete(e.pointerId);
+  if (kind !== 'free') { if (d.fret) setFret(0, false); return; }
   if (d.end) { if (dist(d.end[0].a, d.end[0].b) < 40) dropString(d.end[0]); return; }
   if (!d.hit && e.type === 'pointerup' && dist(d.from, d.p) > 70) {
     const s = newString(d.from, d.p), now = performance.now(); s.quiet = now + 150;
@@ -245,8 +376,9 @@ function frame(now) {
   if (mode === 'cam' && stream && video.readyState >= 2) {
     const f = fit(); g.save(); if (facing === 'user') { g.translate(W, 0); g.scale(-1, 1); } g.drawImage(video, f.x, f.y, f.w, f.h); g.restore();
   } else backdrop();
+  if (kind === 'drum') drawDrums(now); if (kind === 'neck') drawNeck();
   hands.forEach(drawHand); for (const s of strings) drawString(s, now);
-  for (const d of ptr.values()) if (!d.end && !d.hit && dist(d.from, d.p) > 12) { g.strokeStyle = '#fff9'; g.lineWidth = 2; g.beginPath(); g.moveTo(d.from.x, d.from.y); g.lineTo(d.p.x, d.p.y); g.stroke(); }
+  if (kind === 'free') for (const d of ptr.values()) if (!d.end && !d.hit && dist(d.from, d.p) > 12) { g.strokeStyle = '#fff9'; g.lineWidth = 2; g.beginPath(); g.moveTo(d.from.x, d.from.y); g.lineTo(d.p.x, d.p.y); g.stroke(); }
   g.strokeStyle = '#fff'; g.lineWidth = 1.5;
   parts = parts.filter(p => (p.t += dt) < p.life);
   for (const p of parts) { p.vy += 260 * dt; p.x += p.vx * dt; p.y += p.vy * dt; g.globalAlpha = 1 - p.t / p.life; g.beginPath(); g.moveTo(p.x, p.y); g.lineTo(p.x - p.vx * .025, p.y - p.vy * .025); g.stroke(); }
@@ -288,15 +420,15 @@ async function openCam() {
   video.srcObject = s; await video.play(); stream = s; lastV = -1;
 }
 function enter(m) {
-  mode = m; hands = []; strings = []; parts = []; $('intro').hidden = true; $('bar').hidden = $('log').hidden = false; $('flip').hidden = m !== 'cam';
-  if (m === 'touch') tip('Seret jari untuk buat tali, kemudian leret merentasi tali untuk petik.');
+  mode = m; hands = []; strings = []; kind = 'free'; setInstrument(); parts = []; $('intro').hidden = true; $('bar').hidden = $('log').hidden = false; $('flip').hidden = m !== 'cam';
+  if (m === 'touch') tip(TOUCH[kind], 8000);
 }
 $('go').onclick = async () => {
   startAudio(); $('go').disabled = true; $('go').textContent = 'Membuka kamera…'; $('msg').hidden = true;
   try {
     await openCam(); $('go').textContent = 'Memuatkan penjejak tangan…';
     if (!marker) await makeMarker();
-    enter('cam'); fpsT = performance.now(); tip('Cubit ibu jari dan telunjuk pada kedua-dua tangan, kemudian tarik.', 9000);
+    enter('cam'); fpsT = performance.now(); tip(TIPS[kind], 9000);
     try { await navigator.wakeLock?.request('screen'); } catch {}
   } catch (e) {
     console.warn(e); stream?.getTracks().forEach(t => t.stop()); stream = null;

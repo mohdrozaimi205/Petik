@@ -48,12 +48,14 @@ button:focus-visible,select:focus-visible{outline:3px solid var(--dot);outline-o
 #rows span{overflow:hidden;text-overflow:ellipsis}
 #log.min #cnt,#log.min #rows{display:none}
 #tip{position:fixed;left:50%;top:74px;transform:translateX(-50%);width:max-content;max-width:min(88vw,440px);background:var(--ink);color:#1b0a26;font-weight:600;text-align:center;padding:9px 16px;border-radius:10px;pointer-events:none}
-@media(max-height:480px){#rows{height:100px}#log{width:min(340px,40vw)}}
+@media(max-width:600px){#tip{top:122px}}
+@media(max-height:480px){#tip{top:auto;bottom:12px;left:12px;transform:none;max-width:54vw}#rows{height:100px}#log{width:min(340px,40vw)}}
 </style>
 <nav id="bar" hidden>
+<select id="tone" aria-label="Instrumen" autocomplete="off"><option value="gitar">Gitar</option><option value="elektrik">Gitar elektrik (solo)</option><option value="bass">Bass</option><option value="drum">Drum</option><option value="gambus">Gambus</option><option value="loceng">Loceng</option></select>
 <button id="clear">Padam tali</button>
 <select id="scale" aria-label="Skala nada"><option value="minor">Minor</option><option value="major">Major</option><option value="penta">Pentatonik</option><option value="hijaz">Hijaz</option></select>
-<select id="tone" aria-label="Jenis bunyi"><option value="gitar">Gitar</option><option value="gambus">Gambus</option><option value="loceng">Loceng</option></select>
+
 <button id="flip">Tukar kamera</button>
 </nav>
 <section id="log" hidden aria-label="Panel penjejakan"><header><span>penjejakan langsung</span><span id="perf"></span></header><div id="cnt"></div><div id="rows"></div></section>

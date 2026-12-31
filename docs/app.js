@@ -391,7 +391,7 @@ function frame(now) {
   if (mode === 'cam') { slow = lerp(slow, dt, .03); if (slow > .026 && sharp > 1) { sharp = Math.max(1, sharp - .4); slow = .016; resize(); if (kind === 'neck') layNeck(); } }
   if (mode === 'demo') updateHands(demo(now), now);
   if (mode === 'cam') track(now);
-  if (view) { if (bg.width !== view.width || bg.height !== view.height) { bg.width = view.width; bg.height = view.height; } show.transferFromImageBitmap(view); view = null; document.body.classList.add('serentak'); }
+  if (view) { const [vw, vh] = sizeOf(view); if (bg.width !== vw || bg.height !== vh) { bg.width = vw; bg.height = vh; } show.drawImage(view, 0, 0, vw, vh); view.close(); view = null; delay = lerp(delay, performance.now() - viewT, .1); document.body.classList.add('serentak'); }
   if (mode === 'cam') g.clearRect(0, 0, W, H); else backdrop();   // video kamera dipapar terus di belakang kanvas
   if (kind === 'drum') drawDrums(now); if (kind === 'neck') drawNeck();
   for (const h of hands) { glide(h, now); drawHand(h); }
@@ -407,7 +407,7 @@ function frame(now) {
   if (mode !== 'demo' && now - lastInfo > 250) {
     lastInfo = now; $('cnt').textContent = `tangan ${hands.length}  titik ${hands.length * 21}  tali ${strings.length}`;
     if (mode === 'cam' && now - fpsT > 1000) {
-      if (sync && fpsN && fpsN * 1000 / (now - fpsT) < 17) { if (++weak > 3) { sync = false; noSync(); } } else weak = 0;   /* peranti terlalu lemah: guna video langsung */ $('perf').textContent = `jejak ${Math.round(fpsN * 1000 / (now - fpsT))} | kamera ${Math.round(seenN * 1000 / (now - fpsT))} | ${delegate} ${Math.round(ms)} ms`; fpsT = now; fpsN = seenN = aiN = 0; }
+      if (sync && fpsN && fpsN * 1000 / (now - fpsT) < 17) { if (++weak > 3) { sync = false; noSync(); } } else weak = 0;   /* peranti terlalu lemah: guna video langsung */ $('perf').textContent = `jejak ${Math.round(fpsN * 1000 / (now - fpsT))} | kamera ${Math.round(seenN * 1000 / (now - fpsT))} | lewat ${Math.round(delay)} ms | ${delegate} ${Math.round(ms)}`; fpsT = now; fpsN = seenN = aiN = 0; }
   }
 }
 
@@ -438,21 +438,49 @@ function startWorker() {
 }
 function startFlow() {                      // flow.js: ikut jari pada setiap gambar kamera
   flow?.terminate(); flow = new Worker(url('flow.js')); flow.onerror = () => dropWorker();
-  flow.onmessage = ({ data }) => { waiting = 0; if (data.t >= roundT) { fixMs = data.fix; result(data.hands, data.t); fixMs = 0; if (sync) takeShot(data.id); } };
+  flow.onmessage = ({ data }) => { waiting = 0; if (next) { const n = next; next = null; send(n.f, n.t); } if (data.t >= roundT) { fixMs = data.fix; result(data.hands, data.t); fixMs = 0; if (sync) { takeShot(data.id); viewT = data.t; } } };
 }
 let waiting = 0, roundT = 0, fixMs = 0;
 // Paparan serentak: gambar kamera hanya ditunjuk bersama titik tangan yang dikira daripada gambar itu sendiri.
-const bg = $('bg'), show = bg.getContext('bitmaprenderer'), shots = new Map();
-let view = null, sync = true, weak = 0;
+const bg = $('bg'), show = bg.getContext('2d', { alpha: false }), shots = new Map();
+let view = null, viewT = 0, delay = 0, sync = true, weak = 0, next = null, reader = null;
 function takeShot(id) { for (const [k, b] of shots) if (k < id) { b.close(); shots.delete(k); } const b = shots.get(id); if (b) { shots.delete(id); view?.close(); view = b; } }
-function noSync() { document.body.classList.remove('serentak'); shots.forEach(b => b.close()); shots.clear(); view?.close(); view = null; }
+const sizeOf = f => [f.displayWidth ?? f.width, f.displayHeight ?? f.height];
+function noSync() { document.body.classList.remove('serentak'); shots.forEach(b => b.close()); shots.clear(); view?.close(); view = null; next?.f.close(); next = null; }
 function dropWorker() { flow?.terminate(); flow = null; worker?.terminate(); worker = null; flight = false; makeMarker().catch(() => tip('Penjejakan tangan gagal pada peranti ini.')); }
 const small = side => { const k = Math.min(1, side / Math.max(video.videoWidth, video.videoHeight)); return { resizeWidth: Math.round(video.videoWidth * k), resizeHeight: Math.round(video.videoHeight * k), resizeQuality: 'low' }; };
+function send(f, t) {                        // satu gambar sahaja diproses pada satu masa; tiada giliran
+  waiting = 1; const id = ++shot, a = f.clone();
+  if (!flight) { flight = true; const b = f.clone(); worker.postMessage({ frame: b, id, t }, [b]); }
+  flow.postMessage({ frame: a, id, t }, [a]);
+  if (sync) shots.set(id, f); else f.close();
+}
+async function pump(s) {                     // baca gambar terus dari kamera, tanpa menunggu elemen video
+  if (!self.MediaStreamTrackProcessor) return;
+  const track = s.getVideoTracks()[0].clone(); let rd;
+  try {
+    rd = new MediaStreamTrackProcessor({ track, maxBufferSize: 1 }).readable.getReader();
+    for (;;) {
+      const { value: f, done } = await rd.read(); if (done) break;
+      if (stream !== s) { f.close(); break; }
+      const [w, h] = sizeOf(f);
+      if (w !== video.videoWidth || h !== video.videoHeight) { f.close(); if (video.videoWidth) break; continue; }   // orientasi lain: guna cara biasa
+      if (!worker || !flow || mode !== 'cam' || busy) { f.close(); continue; }
+      reader = rd; seenN++; const t = performance.now();
+      if (waiting) { next?.f.close(); next = { f, t }; } else send(f, t);   // hanya gambar terbaru disimpan
+    }
+  } catch (e) { console.warn(e); }
+  if (reader === rd) reader = null; rd?.cancel().catch(() => {}); track.stop();
+}
+let fresh = false, asked = false;
 function track(now) {
-  if (busy || !stream || video.readyState < 2 || video.currentTime === lastV) return;
-  lastV = video.currentTime; seenN++;
+  if (reader || busy || !stream || video.readyState < 2) return;
+  // currentTime sentiasa bergerak pada kamera langsung, jadi kira gambar yang benar-benar baru
+  if (video.requestVideoFrameCallback) { if (!fresh) { if (!asked) { asked = true; video.requestVideoFrameCallback(() => { asked = false; fresh = true; track(performance.now()); }); } return; } fresh = false; }
+  else { if (video.currentTime === lastV) return; lastV = video.currentTime; }
+  seenN++;
   if (worker) {
-    if (waiting > 2) return;                 // jangan beratur; gambar lama tidak berguna
+    if (waiting) return;                 // jangan beratur; gambar lama tidak berguna
     waiting++; const id = ++shot, ask = !flight; if (ask) flight = true;
     // kedua-dua salinan diambil serentak daripada gambar kamera yang sama
     Promise.all([createImageBitmap(video, small(400)), ask ? createImageBitmap(video, small(640)) : null, sync ? createImageBitmap(video) : null]).then(([a, b, c]) => {
@@ -490,7 +518,7 @@ async function openCam() {
     try { s = await want(...o); break; } catch (e) { if (e.name !== 'OverconstrainedError') throw e; }
   if (!s) throw new Error('kamera');
   document.body.classList.toggle('cermin', facing === 'user'); document.body.classList.add('kamera');
-  video.srcObject = s; await video.play(); stream = s; lastV = -1; round = shot + 1; roundT = performance.now(); waiting = 0; noSync(); flow?.postMessage({ reset: true });
+  video.srcObject = s; await video.play(); stream = s; lastV = -1; fresh = asked = false; round = shot + 1; roundT = performance.now(); waiting = 0; noSync(); flow?.postMessage({ reset: true }); pump(s);
 }
 function enter(m) {
   document.body.classList.toggle('kamera', m === 'cam'); mode = m; hands = []; strings = []; kind = 'free'; setInstrument(); parts = []; $('intro').hidden = true; $('bar').hidden = $('log').hidden = false; $('flip').hidden = m !== 'cam';

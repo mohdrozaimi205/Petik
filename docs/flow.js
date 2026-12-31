@@ -79,15 +79,28 @@ function addDetection(id, hands) {          // AI lihat gambar id (lama); bawa h
   for (let k = i; k < end;) { const n = Math.min(end, k + jump), m = n - k; list = list.map(c => { const o = step({ ...c, v: [c.v[0] * m, c.v[1] * m] }, ring[k].pyr, ring[n].pyr); o.v = [o.v[0] / m, o.v[1] / m]; return o; }); k = n; }
   cur = list; fixed = true;
 }
-onmessage = ({ data }) => {
+const SIDE = 330; let buf = null;
+async function grayOf(frame) {               // terus baca kecerahan (Y) dari kamera; jauh lebih laju daripada kanvas
+  const fw = frame.displayWidth ?? frame.width, fh = frame.displayHeight ?? frame.height;
+  if (frame.format && /^(I4|NV12)/.test(frame.format) && frame.visibleRect.width === fw && frame.visibleRect.height === fh) try {
+    const need = frame.allocationSize(); if (!buf || buf.length < need) buf = new Uint8Array(need);
+    const [{ offset, stride }] = await frame.copyTo(buf), k = Math.max(1, Math.round(Math.max(fw, fh) / SIDE)), w = Math.floor(fw / k), h = Math.floor(fh / k), g = new Uint8Array(w * h), q = k >> 1;
+    for (let y = 0, i = 0; y < h; y++) { const a = offset + y * k * stride, b = a + q * stride; for (let x = 0; x < w; x++, i++) { const X = x * k; g[i] = (buf[a + X] + buf[a + X + q] + buf[b + X] + buf[b + X + q] + 2) >> 2; } }
+    return { g, w, h };
+  } catch (e) { /* guna kanvas */ }
+  const k = Math.min(1, SIDE / Math.max(fw, fh)), w = Math.round(fw * k), h = Math.round(fh * k);
+  if (!cv || cv.width !== w || cv.height !== h) { cv = new OffscreenCanvas(w, h); cx = cv.getContext('2d', { willReadFrequently: true }); }
+  cx.drawImage(frame, 0, 0, w, h); const px = cx.getImageData(0, 0, w, h).data, g = new Uint8Array(w * h);
+  for (let i = 0, j = 0; i < g.length; i++, j += 4) g[i] = (px[j] * 77 + px[j + 1] * 150 + px[j + 2] * 29) >> 8;
+  return { g, w, h };
+}
+async function handle(data) {
   if (data.reset) { ring = []; cur = []; return; }
   if (data.hands) { addDetection(data.id, data.hands); return; }
-  const { frame, id, t } = data, w = frame.width, h = frame.height;
-  if (!cv || cv.width !== w || cv.height !== h) { cv = new OffscreenCanvas(w, h); cx = cv.getContext('2d', { willReadFrequently: true }); }
-  cx.drawImage(frame, 0, 0); frame.close();
-  const px = cx.getImageData(0, 0, w, h).data, gray = new Uint8Array(w * h);
-  for (let i = 0, j = 0; i < gray.length; i++, j += 4) gray[i] = (px[j] * 77 + px[j + 1] * 150 + px[j + 2] * 29) >> 8;
-  addFrame(id, t, gray, w, h);
+  const { frame, id, t } = data; let r; try { r = await grayOf(frame); } finally { frame.close(); }
+  addFrame(id, t, r.g, r.w, r.h);
   const fix = fixed ? Math.min(t - lastFix, 200) : 0; if (fixed) { fixed = false; lastFix = t; }   // tempoh sejak pembetulan AI terakhir
-  postMessage({ id, t, fix, hands: cur.map(c => c.p.map(q => [q[0] / w, q[1] / h])) });
-};
+  postMessage({ id, t, fix, hands: cur.map(c => c.p.map(q => [q[0] / r.w, q[1] / r.h])) });
+}
+let queue = Promise.resolve();
+onmessage = ({ data }) => { queue = queue.then(() => handle(data)).catch(e => { console.warn(e); if (data.frame) postMessage({ id: data.id, t: data.t, fix: 0, hands: [] }); }); };

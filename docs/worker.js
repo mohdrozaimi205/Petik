@@ -27,10 +27,13 @@ function race(hands, ms) {
 }
 onmessage = async ({ data }) => {
   if (data.start) { try { await start(data.start); } catch (e) { postMessage({ fail: String(e) }); } return; }
+  let f = data.frame;
   try {
-    const t0 = performance.now(), e = use, r = e.m.detectForVideo(data.frame, last = Math.max(last + 1, data.t));
+    const fw = f.displayWidth ?? f.width, fh = f.displayHeight ?? f.height, k = Math.min(1, 640 / Math.max(fw, fh));
+    if (k < 1) { const small = await createImageBitmap(f, { resizeWidth: Math.round(fw * k), resizeHeight: Math.round(fh * k), resizeQuality: 'low' }); f.close(); f = small; }
+    const t0 = performance.now(), e = use, r = e.m.detectForVideo(f, last = Math.max(last + 1, data.t));
     const ms = performance.now() - t0;
     postMessage({ hands: r.landmarks.map(l => l.map(q => [q.x, q.y])), id: data.id, ms });
     race(r.landmarks.length, ms);
-  } catch (e) { postMessage({ fail: String(e) }); } finally { data.frame.close(); }
+  } catch (e) { postMessage({ fail: String(e) }); } finally { f.close(); }
 };
